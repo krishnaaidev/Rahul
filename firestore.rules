@@ -1,0 +1,162 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: portfolio
+    // Document ID: main
+    // Fields:
+    //   - name: string (optional, 1..100 chars) - Developer display name
+    //   - shortName: string (optional, 1..20 chars) - Monogram / initials
+    //   - role: string (optional, 1..150 chars) - Headline role
+    //   - badge: string (optional, 1..150 chars) - Status pill text
+    //   - heroBio: string (optional, 1..1000 chars) - Hero bio summary
+    //   - about: map (optional) - About section paragraphs and highlights
+    //   - skills: list (optional, max 30 items) - Skill categories
+    //   - projects: list (optional, max 50 items) - Portfolio projects
+    //   - experience: list (optional, max 30 items) - Work experience entries
+    //   - education: list (optional, max 20 items) - Education entries
+    //   - socials: map (optional) - Social links and contact email
+    //   - updatedAt: timestamp | string (optional, max 64 chars if string)
+    //
+    // Collection: messages
+    // Document ID: {messageId} (auto-generated)
+    // Fields:
+    //   - name: string (required, 1..100 chars) - Sender name
+    //   - email: string (required, 3..150 chars, valid email format) - Sender email
+    //   - subject: string (optional, 0..150 chars) - Message subject
+    //   - message: string (required, 1..2000 chars) - Contact message body
+    //   - createdAt: timestamp | string (required, max 64 chars if string) - Submission time
+    //   (Immutable after creation: updates are denied.)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the user is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user is the authorized portfolio admin
+    function isAdmin() {
+      return isAuthenticated() &&
+        request.auth.token.email == 'rahul.kumarraj02005@gmail.com';
+    }
+
+    // Validate required fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate that the document contains only the allowed fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate required string length
+    function validStringLength(field, minLen, maxLen) {
+      return request.resource.data[field] is string &&
+        request.resource.data[field].size() >= minLen &&
+        request.resource.data[field].size() <= maxLen;
+    }
+
+    // Validate optional string (if present, must be string and within length)
+    function isValidOptionalString(field, minLen, maxLen) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is string &&
+         request.resource.data[field].size() >= minLen &&
+         request.resource.data[field].size() <= maxLen);
+    }
+
+    // Validate optional list (if present, must be list within maxSize)
+    function isValidOptionalList(field, maxSize) {
+      return !(field in request.resource.data) ||
+        (request.resource.data[field] is list &&
+         request.resource.data[field].size() <= maxSize);
+    }
+
+    // Validate optional map (if present, must be map)
+    function isValidOptionalMap(field) {
+      return !(field in request.resource.data) ||
+        request.resource.data[field] is map;
+    }
+
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate timestamp or bounded ISO/date string
+    function isValidTimestampOrString(val) {
+      return val is timestamp ||
+        (val is string && val.size() >= 1 && val.size() <= 64);
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+
+    function isValidPortfolio(data) {
+      return hasOnlyAllowedFields([
+          'name', 'shortName', 'role', 'badge', 'heroBio',
+          'about', 'skills', 'projects', 'experience', 'education',
+          'socials', 'updatedAt'
+        ]) &&
+        isValidOptionalString('name', 1, 100) &&
+        isValidOptionalString('shortName', 1, 20) &&
+        isValidOptionalString('role', 1, 150) &&
+        isValidOptionalString('badge', 1, 150) &&
+        isValidOptionalString('heroBio', 1, 1000) &&
+        isValidOptionalMap('about') &&
+        isValidOptionalList('skills', 30) &&
+        isValidOptionalList('projects', 50) &&
+        isValidOptionalList('experience', 30) &&
+        isValidOptionalList('education', 20) &&
+        isValidOptionalMap('socials') &&
+        (!('updatedAt' in data) || isValidTimestampOrString(data.updatedAt));
+    }
+
+    function isValidMessage(data) {
+      return hasOnlyAllowedFields(['name', 'email', 'subject', 'message', 'createdAt']) &&
+        hasRequiredFields(['name', 'email', 'message', 'createdAt']) &&
+        validStringLength('name', 1, 100) &&
+        validStringLength('email', 3, 150) &&
+        isValidEmail(data.email) &&
+        isValidOptionalString('subject', 0, 150) &&
+        validStringLength('message', 1, 2000) &&
+        isValidTimestampOrString(data.createdAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Portfolio content: publicly readable on portfolio/main, admin-only writes
+    match /portfolio/main {
+      allow read: if true;
+      allow create, update: if isAdmin() &&
+        isValidPortfolio(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // Contact form submissions: public create with strict schema, admin-only read/delete, immutable
+    match /messages/{messageId} {
+      allow create: if isValidMessage(request.resource.data);
+      allow read, delete: if isAdmin();
+      allow update: if false;
+    }
+
+    // Default deny all other paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
